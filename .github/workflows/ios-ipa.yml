@@ -1,0 +1,68 @@
+# Builds an UNSIGNED FM1Sampler.ipa on a GitHub macOS runner.
+# Install it on an iPhone from Windows with Sideloadly (it signs the IPA with your own Apple ID).
+# The IPA is uploaded as a workflow artifact and attached to the "ios-latest" release.
+name: iOS IPA (unsigned)
+
+on:
+  push:
+    branches: [ios]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version
+
+      - name: Build (Release, no signing)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project FM1Sampler.xcodeproj \
+            -scheme FM1Sampler \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            PRODUCT_BUNDLE_IDENTIFIER=io.github.saturn010.fm1sampler \
+            DEVELOPMENT_TEAM= \
+            CODE_SIGN_IDENTITY= \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | grep -vE "^\s*$" | tail -200
+
+      - name: Package IPA
+        run: |
+          APP=ios/build/Build/Products/Release-iphoneos/FM1Sampler.app
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          (cd out && zip -qry FM1Sampler.ipa Payload)
+          ls -lh out/FM1Sampler.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FM1Sampler-ipa
+          path: out/FM1Sampler.ipa
+
+      - name: Publish to release ios-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ios-latest --yes --cleanup-tag -R "$GITHUB_REPOSITORY" || true
+          gh release create ios-latest out/FM1Sampler.ipa -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "iOS build (unsigned) ${GITHUB_SHA::7}" \
+            --notes "Unsigned IPA of the iOS port (PR #4 of ferluht/fm1-sampler). Install with Sideloadly using your Apple ID."
